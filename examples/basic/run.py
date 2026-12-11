@@ -1,31 +1,31 @@
-"""最小示例的运行入口。
+"""最小示例：应用补丁 → 看到效果 → 回滚。
 
-    python -m examples.basic.run
-
-演示"应用补丁 → 看到效果 → 回滚恢复"的完整流程。
+python -m examples.basic.run
 """
 
 from __future__ import annotations
 
-from funcpatch import Registry, manifest_from_functions
+from funcpatch import Registry
 
-from . import patch as patch_module
+from . import demo_module
+from .patch import manifest
 
 
 def main() -> None:
-    from . import demo_module
+    before = demo_module.build_headers("alice")
+    print("补丁前:", before)
 
-    print("补丁前:", demo_module.build_headers("alice"))
+    registry = Registry(manifest, selected_owner="client_a", strict=True)
+    assert registry.apply()
+    after = demo_module.build_headers("alice")
+    print("补丁后:", after)
+    assert after == {"X-Source": "client_a", "X-Tenant": "alpha", "X-User": "ALICE"}
 
-    manifest = manifest_from_functions(patch_module, owner="client_a")
-    registry = Registry(manifest)
-    if not registry.apply():
-        print("补丁未生效，拒绝原因:", registry.validate())
-        return
-    print("补丁后:", demo_module.build_headers("alice"))
-
-    registry.revert_all()
+    assert registry.revert_all() == 1
     print("回滚后:", demo_module.build_headers("alice"))
+    assert demo_module.build_headers("alice") == before
+
+    print("最小示例通过。")
 
 
 if __name__ == "__main__":

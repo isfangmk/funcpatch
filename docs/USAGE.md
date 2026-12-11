@@ -6,9 +6,7 @@
 pip install funcpatch
 ```
 
-开发安装：`pip install -e ".[dev]"`（见根目录 `pyproject.toml`）。
-
-依赖：`wrapt >= 2.5`（后导入钩子与属性替换）、`libcst >= 1.0`（依赖闭包分析）。
+依赖：`wrapt >= 2.5`（导入后钩子）、`libcst >= 1.0`（无损提取定义源码）。
 
 ## 场景
 
@@ -16,150 +14,125 @@ pip install funcpatch
 不改主分支、不 fork、不让多个客户的补丁互相污染。
 每个客户作为独立补丁清单存在，部署时指定哪个 owner 生效。
 
+## 方式一：声明式插件
 
-## 不依赖 commit：直接写插件
-
-只想写一个替代函数、不想从 git 范围生成时，用 `patch` 装饰器：
+用 `@patch` 声明「替换谁、归谁所有」，替代实现就是普通函数：
 
 ```python
-from funcpatch import patch, manifest_from_functions
+# patches_client_a.py
+from funcpatch import manifest_from_functions, patch
 
 
 @patch("app.core:compute", owner="client_a")
-def my_compute(x):
+def compute(x):
     return x * 2
 
 
-manifest = manifest_from_functions()  # 收集本模块所有 @patch 声明
+manifest = manifest_from_functions()
 ```
 
-替代实现必须是写在真实 .py 文件里的函数（`inspect` 能取源码）。
-`expect_hash` 省略时从目标模块的当前实现读取；主干已部署的版本必须与之一致。
-`@patch` 装饰会在生成清单时剥掉，不会进入替代实现。
+- 替代实现必须写在真实 `.py` 文件里（`inspect` 能取到源码）。
+- 生成清单时读取目标模块的当前实现作为基线；部署环境必须与之逐语义一致。
+- 替代实现可以直接调用 `__funcpatch_original__` 复用原实现。
+- 同一模块里的其它定义（助手函数）源码随单元一起部署；导入的名字在部署时绑定到目标环境。
 
-替代函数可以直接调用 `__funcpatch_original__` 来复用主分支原实现：
-
-```python
-@patch("app.core:compute", owner="client_a")
-def my_compute(x):
-    return __funcpatch_original__(x) + 2
-```
-
-`__funcpatch_original__` 由 funcpatch 在每个单元独立的命名空间里注入，指向被替换前
-的真实对象。多个补丁并存时互不干扰。由于替换函数的依赖仍从目标模块解析，写法与
-普通函数一致；不需要包装（wrap）原函数。
-
-也可以用 `SymbolUnit.from_function(module, attr, func)` 手动构造单个单元。
-
-## 三步流程
-
-### 1. 生成清单
-
-从 git 的 commit 范围生成补丁清单：
+## 方式二：从 git commit 范围生成
 
 ```bash
-funcpatch manifest --repo /path/to/repo --base <基线commit>   --head <定研HEAD> --owner client_a --out manifest.json
+funcpatch manifest --repo /path/to/repo --base <基线commit> --head <定制HEAD> \
+  --owner client_a --out manifest.json
 ```
 
-取 `(base, head]` 的净差异，每个改动函数生成一条 `SymbolUnit`：
-- 稳定 `symbol_id`（模块 + 原始 qualname + 定义 span + blob sha）
-- 无损源码副本（LibCST 提取，保留装饰器/注释/格式）
-- 依赖闭包与 hash 断言
+取 `(base, head]` 的净差异，每个在基线里已存在、且实现发生变化的函数生成一个单元。
+全程只读 git blob，不执行目标代码。
 
-可用 Python API：
+## 部署
 
 ```python
-from pathlib import Path
 import funcpatch
 
-manifest = funcpatch.generate_manifest(Path("repo"), "HEAD~300", "HEAD", owner="client_a")
+funcpatch.bootstrap([patches_client_a.manifest])
 ```
 
-### 2. 部署前校验（只读）
+`bootstrap()` 按部署配置选清单，目标模块导入时自动应用（已导入过则立即应用），
+重复调用幂等。`shutdown()` 回滚全部。
 
-```bash
-funcpatch validate --manifest manifest.json
-```
-
-```python
-from funcpatch import validate_manifest
-
-result = validate_manifest(manifest)
-assert result.ok, result.problems
-```
-
-校验项：owner 一致性、payload/基线 hash 完整、目标定位、
-Uncertainty 拒绝策略、外部依赖可解析。
-
-### 3. 应用与回滚
+也可以不经引导，直接应用：
 
 ```python
 from funcpatch import Registry
 
-reg = Registry(manifest)
-assert reg.apply() is True
-reg.revert_all()
+registry = Registry(manifest, selected_owner="client_a")
+assert registry.apply() is True
+registry.revert_all()
 ```
 
-`apply()` 分两阶段：先校验基线 hash 并在目标命名空间合成实现（exec），
-再校验依赖绑定与外部 hash。任一失败都回滚已应用单元。
-
-事务上下文（块内异常时只回滚块内新增补丁）：
-
-```python
-with reg.transaction():
-    reg.apply()
-```
+`strict=True` 时失败抛领域异常；默认返回 `False`，目标保持原实现。
 
 ## owner 选择
 
-owner 是清单级的（一份清单整体选中或跳过）。来源与优先级：
+owner 是清单级的：选中则整份清单应用，否则整份跳过。
 
 ```toml
-[funcpatch.default]
+# funcpatch.toml
+[funcpatch]
 owner = "client_a"
 ```
 
-环境变量 `FUNC_PATCH_OWNER` 可覆盖；两者都未设置则 fail-safe 不应用。
+| 环境变量 | 作用 |
+|---|---|
+| `FUNC_PATCH_OWNER` | 选中的 owner，覆盖 toml |
+| `FUNC_PATCH_ENABLED` | `false` / `0` / `off` / `no` 时全局关闭 |
+| `FUNC_PATCH_CONFIG` | 配置文件路径，默认 `./funcpatch.toml` |
 
-或环境变量 `FUNC_PATCH_OWNER=client_a`。未命中时不应用（fail-safe）。
+未配置 owner、清单没有 owner、owner 未命中时都不应用任何补丁。
 
-全局关闭：`FUNC_PATCH_ENABLED=false`。
+## 清单发现
 
-## 延迟加载
+不显式传清单时，`bootstrap()` 自动发现：
+
+- entry point 组 `funcpatch.manifests`，指向 `PatchManifest` 或返回它的函数
+- 包 `funcpatch.manifests` 下各模块里的 `PatchManifest` 实例
+
+同一 owner 的多份清单会合并；同一目标出现两次时拒绝。
+
+## 校验与诊断
+
+```bash
+funcpatch check --manifest manifest.json --owner client_a   # 只读：应用再回滚，不改任何目标
+funcpatch claims                                             # 当前进程的目标占用
+```
 
 ```python
-import funcpatch
-from funcpatch import bootstrap
+from funcpatch import claims_snapshot, validate_manifest
 
-manifest = funcpatch.generate_manifest(repo, base, head)
-bootstrap([manifest])
-# 之后 import 目标模块时补丁自动生效
+# 静态校验，不导入目标模块
+validate_manifest(manifest, owner="client_a").ok
+# {占用键: owner}
+claims_snapshot()
 ```
 
-`shutdown()` 回滚全部并清空全局状态。
+## 真实项目验证
 
-## 诊断
+仓库自带 `scripts/verify_hivision.py`，用开源项目
+[HivisionIDPhotos](https://github.com/Zeyi-Lin/HivisionIDPhotos) 做端到端验证：
 
 ```bash
-funcpatch claims
+git clone --depth 200 https://github.com/Zeyi-Lin/HivisionIDPhotos.git .tmp/HivisionIDPhotos
+pip install opencv-python-headless numpy==1.26.4 pillow onnxruntime requests mtcnn-runtime
+python scripts/verify_hivision.py .tmp/HivisionIDPhotos
 ```
 
-Python API：`claims_snapshot()` / `clear_claim(target)`；
-审计通过 `AuditReport`（entries / conflicts / rejections）。
-
-## CLI 一览
-
-```bash
-funcpatch manifest    # 从 commit 范围生成清单
-funcpatch validate    # 校验清单（只读）
-funcpatch apply       # 应用清单
-funcpatch claims      # 查看目标占用
-```
+脚本把目标仓库切到基线 commit 作为部署环境，从 `(base, head]` 生成清单，
+应用 `hivision.utils` 与 `hivision.creator.layout_calculator` 两个模块的 6 个单元，
+断言函数签名与返回值确实变成 head 版本，回滚后复原；最后在「源码被本地改过」的
+副本上验证基线漂移会被整份拒绝。
 
 ## 已知边界
 
-- `getattr`/`eval`/`exec` 等动态引用无法静态判定，标记 `Uncertainty`，
-  按策略处理（默认保守包含），不静默丢弃。
-- 跨顶层包、非标准 `lib/` 布局的外部依赖可能漏 ExternalRef。
-- 生成阶段不 import 目标代码；运行阶段的 apply 会 import 目标模块。
+- `getattr` / `eval` / `exec` / `import *` 等动态引用无法静态判定，记入清单的
+  `uncertainties`，不静默丢弃。
+- 基线里不存在的名字（目标模块也没有）记为 `unresolved` 盲区，单元照常生成，
+  运行时若真的引用到会抛 `NameError`。
+- 标准库与第三方模块的符号不校验源码，由目标环境提供。
+- `importlib.reload` 不会重新触发导入后钩子；需要重新 `apply()`。

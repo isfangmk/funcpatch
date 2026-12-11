@@ -1,3 +1,1 @@
-"""示例包：作为独立 pip 包分发的补丁。"""
-
-from __future__ import annotations
+"""独立补丁包示例：entry point 发现与 owner 选择。"""

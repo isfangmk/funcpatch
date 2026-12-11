@@ -11,6 +11,7 @@ dist/
 
 # Virtual environments
 .venv/
+.venv-uv/
 venv/
 env/
 
@@ -18,10 +19,14 @@ env/
 .pytest_cache/
 .ruff_cache/
 .mypy_cache/
+.uv-cache/
 .coverage
 htmlcov/
 .pytest_basetemp/
 .pytest-tmp/
+
+# 本地临时文件
+.tmp/
 
 # 本地工作区：迭代记录、评估笔记等，不随仓库发布
 plan/

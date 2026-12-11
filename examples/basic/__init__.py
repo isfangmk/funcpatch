@@ -1,3 +1,1 @@
-"""示例包：最小可运行示例。"""
-
-from __future__ import annotations
+"""最小示例：一条 replace 补丁的完整生命周期。"""

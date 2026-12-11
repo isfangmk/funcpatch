@@ -1,119 +1,74 @@
 # 架构决策记录（ADR）
 
-本文记录 funcpatch 的关键设计决策及其依据。调研基于 wrapt / gorilla / pluggy /
-LibCST / rope / cloudpickle / dill / git patch / Java agent 的源码与文档。
-
 使用方式见 [docs/USAGE.md](docs/USAGE.md)，API 见 [docs/API.md](docs/API.md)。
 
-## 决策 1：以 PatchManifest 为一等交付物
+## 决策 1：清单是一等交付物
 
-补丁清单是可序列化、可审计、可 review 的交付物，包含四个部分：
+`PatchManifest` 描述「替换哪个符号、用什么实现、基于哪一版基线」，可序列化为 JSON，
+可审计、可 review。运行时状态（已安装记录、占用表）只存在于进程内，不进入清单。
 
-- `units`：需要部署的符号单元（by-value）
-- `externals`：by-reference 外部依赖，带目标环境 hash 断言
-- `renames`：符号级旧名 → 稳定身份映射
-- `uncertainties`：静态分析盲区，禁止静默丢弃
+清单里的每个引用都要有归属：
 
-清单与运行时状态分离：清单描述"要部署什么"，运行时状态（已应用栈、回滚快照、
-绑定容器）只存在于进程内。借鉴 quilt 的规范/状态分离与 git-series 的系列版本化。
+| 归属 | `Reference.mode` | 运行时行为 |
+|---|---|---|
+| 本清单的另一个替换单元 | `replace` | 绑定到替换后的实现 |
+| 目标环境提供的符号 | `verify` | 绑定到目标环境的对象，带基线指纹时校验 |
+| 基线里没有的同模块定义 | —— | 源码随单元部署（prelude） |
+| 静态锚定不了的 | —— | 记入 `uncertainties`，不静默丢弃 |
 
-## 决策 2：稳定 symbol_id 作身份锚点
+## 决策 2：基线指纹按语义归一化
 
-符号身份由 `(模块路径, 原始 qualname, 定义 span, blob sha)` 计算，与当前名字解耦。
+`fingerprint()` 先把源码解析成 AST，去掉 docstring、去缩进，再由 `ast.unparse`
+重新排版后取哈希。生成期读 git blob、运行期用 `inspect.getsource`，两边的缩进、
+注释、格式、docstring 都不同；按语义归一化后，同一份实现必然得到同一个指纹，
+纯格式改动不会让补丁被拒。
 
-这解决三个同源问题：
-- 重命名：旧名通过 `renames` 映射到同一 symbol_id
-- 递归/互调：函数体内的旧名通过绑定表解析到同一批 replacement
-- 同名不同物：property 三角色、overload、条件定义通过 discriminator 消歧
+解析不了的源码按原文本比对：宁可指纹不一致被拒绝，也不误放行。
 
-借鉴 cloudpickle 的 by-value/by-reference 判定（用对象同一性而非名字字符串）。
+## 决策 3：静态分析过近似，动态引用显式化
 
-## 决策 3：静态依赖闭包过近似，动态引用显式化
+生成清单不执行目标代码。`analysis.py` 按作用域收集每个定义引用的自由名与属性链：
+参数、局部赋值、推导式、嵌套函数、类体的作用域都按 Python 语义区分；
+`global` / `nonlocal` 声明的名字算外部引用。
 
-补丁生成是离线行为，不执行目标 commit 的代码。依赖分析用 LibCST 静态求传递闭包
-到不动点（自边/互边靠 seen 终止），保证"全而不漏"。
+漏一个引用会让补丁跑在错误的假设上，多带一个引用只是多校验一个名字，所以取过近似。
+`getattr` / `eval` / `exec` / `__import__` / `import *` 记为 `Uncertainty`。
 
-漏一个依赖（欠近似）会破坏被替换函数；多带一个依赖（过近似）通常无害。
-因此闭包必须静态为主。
+## 决策 4：目标命名空间合成，依赖逐个绑定
 
-`getattr`/`eval`/`exec`/`import *` 等静态盲区标记为 `Uncertainty`，
-按策略处理（保守包含/要求 trace/拒绝），不静默丢弃。
-借鉴 rope 的 `unsure` 显式分类与 pluggy 的 `check_pending`。
+每个单元的命名空间是目标模块 globals 的浅拷贝，替代实现 exec 在其中。函数体引用的
+名字在合成前按清单的 `references` 绑定：装饰器、默认值、注解在合成时就能解析到依赖；
+合成后再把指向本清单其它单元的名字改绑到替换实现，顶层函数的递归与互调因此成立。
 
-借鉴 pytest fixture 闭包的 DFS + 负索引算法处理同名覆盖；不嵌入 rope
-（其 `.ropeproject`、全项目扫描、DOA 执行副作用与构建期生成清单冲突）。
+不打包复制整个模块：补丁只表达差异，依赖从目标环境解析。
 
-## 决策 4：目标命名空间 exec，依赖从主干解析
+## 决策 5：先全部校验合成，再统一安装
 
-replacement 在目标模块的 globals 里合成：
+`apply()` 分三步：解析并校验全部单元（含基线指纹、引用指纹）→ 绑定依赖并合成 →
+逐个写入目标。任一步失败都不留下半成品：已写入的单元还原，占用全部释放。
+`strict` 模式抛领域异常，默认返回 `False`、目标保持原实现。
 
-```python
-exec(compile(unit.payload, ...), vars(target_module))
-```
+## 决策 6：单一生效不变式
 
-函数体引用的同模块 helper、常量、装饰器天然从目标模块解析，不需要打包复制。
-这样补丁只表达"差异"，依赖闭包问题的无解部分（Python 动态特性）被消除。
+一个目标（property 的 get/set/delete 各算一个）在进程内只归一份清单所有。
+占用表用弱引用记录持有者，跨 `Registry` 实例同样成立，冲突时拒绝而不是覆盖。
+不做多层堆叠：堆叠会掩盖误部署（两个客户的补丁同时装上）。
 
-`phase2_bind` 校验声明的依赖确实在目标命名空间可解析；外部依赖的 hash
-与目标环境比对，不一致则拒绝——防止补丁跑在不同版本的 helper 上。
+## 决策 7：owner 是清单级的部署决策
 
-## 决策 5：两阶段 apply + 失败原子性
+owner 由部署配置决定（`funcpatch.toml` 或环境变量），不写死在补丁里。一份清单整体
+选中或跳过，不做按目标的分别选择。未配置、未命中时 fail-safe，不应用任何补丁。
 
-`apply` 分两阶段：
-1. `phase1_install`：逐单元校验基线 hash → 在目标命名空间合成 replacement → 安装
-2. `phase2_bind`：校验依赖绑定与外部 hash
+`Registry` 直接构造且不传 `selected_owner` 时视为调用方已明确要应用这份清单；
+清单自身没有 owner 时一律拒绝。
 
-任一单元失败都 `revert_all` 回滚已安装单元，不留半成品；strict 模式下
-回滚后抛异常。借鉴 pluggy 的两阶段注册（全部校验通过才改状态）。
+## 决策 8：只做整函数替换
 
-hash 口径用 `canonical_hash`：去 docstring + 归一化缩进，保证生成期（CST）
-与运行期（`inspect.getsource`）一致。docstring 变化不影响函数语义，不触发校验失败。
+目标场景是「大量改函数体」，用完整替代实现可维护。不做字节码改写（CPython opcode
+在小版本间变化）、不做 AST 行级改写（`ast.unparse` 不保真）、不做多层补丁链。
 
-## 决策 6：单一生效不变式 + 进程级占用表
+## 决策 9：状态以实际安装为准
 
-一个目标（property 各 part 独立）在整个进程内最多一个 owner 生效。
-占用表用弱引用记录 Registry，跨 Registry 实例成立，冲突时拒绝并记审计。
-借鉴 gorilla 的 `allow_hit=False`（拒绝覆盖）与 pluggy 的 `set_blocked`。
-
-不做多层堆叠：堆叠会掩盖误部署（两个客户的包同时装上）。
-
-## 决策 7：owner 清单级选择，部署层决策
-
-owner 由配置决定（toml `[funcpatch.default]` 或环境变量 `FUNC_PATCH_OWNER`），
-不写死在补丁里。owner 是清单级的：一份清单整体选中或跳过，不做按目标的分别选择。
-未命中则 fail-safe 不应用。
-
-bootstrap 合并多个清单时按选中 owner 过滤，避免不同客户的补丁互相污染。
-
-## 决策 8：不用字节码改写与行级改写
-
-目标场景是"大量改函数体"——用完整替代实现（正常 Python 源码）可维护。
-
-- 字节码改写：CPython opcode 在小版本间变化，需按版本做测试矩阵，复杂度最高
-- AST 行级改写：`ast.unparse` 不保真（实测行内注释丢失、引号与格式被改写）
-- 完整 LibCST 保真改写：重依赖，且无法表达"动态调用"场景
-
-决策 3/4 的方案（静态闭包 + 目标命名空间 exec + discriminator 消歧）已覆盖
-"改内部逻辑"的场景，不需要第二套改写体系。
-
-## 决策 9：状态以实际生效为准
-
-目标属性上的补丁标记是"是否生效"的真相源，内部记录只作辅助。
-`importlib.reload` 会重建模块对象、旧补丁随之失效；此时按记录判断会误报"已生效"。
-占用记录的有效性由占用方自己回答，陈旧占用允许新实例接管。
-
-后导入钩子只在模块首次导入时触发，reload 不重新触发；让状态如实反映现状，
-由调用方显式重新 apply，比实现模块重载检测更简单可靠。
-
-## 决策 10：审计与可回滚状态机
-
-每次 apply/reject 记录 owner、target、原因，审计增量可导出。
-`transaction()` 上下文在异常时回滚块内新增补丁，保留进入前已应用的单元。
-状态机借鉴 git am 的 `ORIG_HEAD` 与 `.git/rebase-apply` 可中断恢复模型。
-
-## 兼容性
-
-- Python >= 3.10
-- `tomllib`（3.11+）/ `tomli`（3.10，可选依赖）：配置层
-- `wrapt >= 2.5`：后导入钩子与底层属性替换
-- `libcst >= 1.0`：依赖闭包分析与无损源码提取
+`importlib.reload` 会重建模块对象、旧补丁随之失效；导入后钩子只在模块首次导入时触发。
+钩子留在 wrapt 里不注销：回调只读当前注册表，注册表为空时什么也不做。回滚与重新应用
+由调用方显式执行，状态如实反映现状。

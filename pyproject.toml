@@ -4,13 +4,13 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "funcpatch"
-version = "1.0.0"
+version = "2.1.0"
 description = "Runtime function implementation override for Python — one manifest, one owner, zero source changes."
 readme = "README.md"
 requires-python = ">=3.10"
 license = "BSD-3-Clause"
 authors = [{ name = "funcpatch contributors" }]
-keywords = ["plugin", "monkey-patch", "override", "import-hook", "wrapt", "customization"]
+keywords = ["plugin", "monkey-patch", "override", "import-hook", "customization"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
@@ -21,18 +21,16 @@ classifiers = [
     "Topic :: Software Development :: Libraries :: Python Modules",
 ]
 dependencies = [
-    # resolve_owner / scoped_function_wrapper / find_wrapper 自 2.4 引入；
-    # with_doc 与 with_signature(doc=) 自 2.5 引入并由 bridge 透传，故最低 2.5。
+    # 仅用 wrapt.importer 的导入后钩子做延迟应用；属性替换由 funcpatch 自己完成。
     "wrapt>=2.5",
-    # commit-gen 的依赖闭包分析引擎：无损 CST 保留装饰器/注释/格式，
-    # ScopeProvider/QualifiedNameProvider 提供名字↔定义双向边。
+    # 清单生成与校验用 LibCST 无损提取定义，保留装饰器、注释与格式。
     "libcst>=1.0",
+    # 3.10 没有 tomllib：不装它，funcpatch.toml 会被静默忽略。
+    "tomli>=2.0; python_version<'3.11'",
 ]
 
 [project.optional-dependencies]
-toml = ["tomli>=2.0; python_version<'3.11'"]
-web = ["fastapi>=0.100", "httpx>=0.24", "uvicorn>=0.20"]
-dev = ["pytest>=8.0", "pytest-asyncio>=0.23", "pytest-cov>=5.0", "ruff>=0.6", "basedpyright>=1.20"]
+dev = ["pytest>=8.0", "pytest-cov>=5.0", "ruff>=0.6", "basedpyright>=1.20"]
 
 [project.scripts]
 funcpatch = "funcpatch.cli:main"
@@ -47,8 +45,8 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["src"]
-addopts = "--basetemp=.pytest-tmp -p no:asyncio"
+pythonpath = ["src", "."]
+addopts = "--basetemp=.pytest-tmp -p no:cacheprovider"
 
 [tool.ruff]
 line-length = 100
@@ -59,7 +57,7 @@ select = ["E", "F", "I", "B", "UP"]
 ignore = ["E501"]
 
 [tool.basedpyright]
-include = ["src", "tests", "tools"]
+include = ["src", "tests", "examples", "tools"]
 extraPaths = ["src", "tools"]
 typeCheckingMode = "standard"
 pythonVersion = "3.10"
@@ -70,13 +68,8 @@ reportMissingImports = "warning"
 [tool.coverage.run]
 source = ["funcpatch"]
 branch = true
-omit = ["tests/*", "*/funcpatch/cli/__main__.py"]
 
 [tool.coverage.report]
 show_missing = true
-fail_under = 70
-exclude_lines = [
-    "pragma: no cover",
-    "if TYPE_CHECKING:",
-    "raise NotImplementedError",
-]
+fail_under = 85
+exclude_lines = ["pragma: no cover", "if TYPE_CHECKING:"]

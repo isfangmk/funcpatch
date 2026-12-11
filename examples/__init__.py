@@ -1,3 +1,1 @@
-"""演示包：主分支零改动的函数实现替换。"""
-
-from __future__ import annotations
+"""funcpatch 可运行示例。"""

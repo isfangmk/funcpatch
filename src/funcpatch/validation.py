@@ -1,14 +1,11 @@
-"""校验层：两阶段提交（全部 spec 校验通过才允许 apply）。
-
-借鉴 pluggy register：先构造并校验全部单元，任何一项失败都不改变状态。
-"""
+"""清单校验：只读，不导入目标模块，可在 CI 里对清单做静态体检。"""
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from ._manifest import PatchManifest
-from ._registry import Registry
+from .manifest import PatchManifest
+from .registry import Registry
 
 
 @dataclass
@@ -16,16 +13,11 @@ class ValidationResult:
     ok: bool = True
     problems: list[str] = field(default_factory=list)
 
-    def to_dict(self) -> dict:
+    def to_dict(self) -> dict[str, object]:
         return {"ok": self.ok, "problems": list(self.problems)}
 
 
 def validate_manifest(manifest: PatchManifest, *, owner: str = "") -> ValidationResult:
-    """只读校验清单，不修改任何状态。owner 给定时一并校验归属是否匹配。"""
-    problems = Registry(manifest, owner=owner).validate()
+    """静态校验清单自身；owner 给定时一并校验归属是否命中。"""
+    problems = Registry(manifest, selected_owner=owner).check()
     return ValidationResult(ok=not problems, problems=problems)
-
-
-def validate_all(manifests: list[PatchManifest], *, owner: str = "") -> list[ValidationResult]:
-    """批量校验，owner 透传给每个清单。"""
-    return [validate_manifest(m, owner=owner) for m in manifests]

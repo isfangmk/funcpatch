@@ -1,105 +1,88 @@
 # funcpatch
 
-[![PyPI](https://img.shields.io/pypi/v/funcpatch.svg?maxAge=3600)](https://pypi.org/project/funcpatch/)
-[![Python](https://img.shields.io/pypi/pyversions/funcpatch.svg)](https://pypi.org/project/funcpatch/)
-[![License](https://img.shields.io/badge/license-BSD--3--Clause-blue.svg)](LICENSE)
+**在不修改任何源码的前提下，用补丁清单完整替换函数实现。一份清单一个 owner，同一目标一次只由一个 owner 生效。**
 
-**在不修改任何源码的前提下，用插件完整替换函数实现。一份补丁清单一个 owner，同一目标一次只由一个 owner 生效。**
+funcpatch 面向这样的场景：同一套核心代码交付给多个客户，每个客户都要改某些函数的内部逻辑。你不想改主分支、不想为每个客户 fork，也不想让多个客户的补丁互相污染。每个客户作为独立补丁清单存在，部署时明确选中哪个 owner 的清单生效。
 
-funcpatch 面向这样的场景：同一套核心代码交付给多个客户，每个客户都要改某些函数的内部逻辑。你不想改主分支、不想为每个客户 fork，也不想让多个客户的补丁互相污染。funcpatch 让每个客户作为独立补丁清单存在，部署时明确选中哪个 owner 的清单生效。
+## 安装
 
-## 架构（清单驱动）
-
-核心是 **PatchManifest（补丁清单）**。清单有两种来源：
-
-```
-来源一（从 git 生成）：
-git commit 范围 (base..head)
-  → 静态分析（LibCST 依赖闭包，不执行目标代码）
-  → PatchManifest
-
-来源二（手动声明）：
-@patch("module:attr", owner="client_a") 的函数
-  → manifest_from_functions()
-  → PatchManifest
-
-统一后续流程：
-  PatchManifest
-      ├─ SymbolUnit[]      需要部署的符号单元（稳定 symbol_id 身份）
-      ├─ ExternalRef[]     by-reference 外部依赖（带 hash 断言）
-      ├─ SymbolRename[]    符号级旧名→新身份
-      └─ Uncertainty[]     静态盲区（禁止静默丢弃）
-  → 两阶段 apply
-      ├─ phase1 校验基线 hash + 在目标命名空间合成实现
-      └─ phase2 依赖绑定（递归/互调/旧名自然解析）
-  → 审计 + 可回滚状态机
+```bash
+pip install funcpatch
 ```
 
-关键设计：
-
-- **稳定 symbol_id**（模块 + 原始 qualname + 定义 span + blob sha）作身份锚点，与当前名字解耦——解决重命名、递归、同名定义。
-- **依赖闭包静态过近似**（LibCST 传递闭包到不动点）——漏依赖会破坏函数，多带依赖通常无害；`getattr`/`eval` 等静态盲区显式标 Uncertainty。
-- **目标命名空间 exec**——replacement 在目标模块的 globals 里合成，依赖（helper、常量、装饰器）从主干解析，不需要打包复制。
-- **单一生效不变式**——进程级占用表，一个目标（property 各 part 独立）最多一个 owner。
+依赖：`wrapt >= 2.5`（导入后钩子）、`libcst >= 1.0`（无损提取定义源码）。
 
 ## 快速开始
 
-定义补丁清单（从 git 自动生成）：
-
-```bash
-funcpatch manifest --repo /path/to/repo --base <基线commit> \
-  --head <定研HEAD> --owner client_a --out patches/manifest.json
-```
-
-校验、部署：
-
-```bash
-funcpatch validate --manifest patches/manifest.json
-funcpatch apply --manifest patches/manifest.json
-```
-
-owner 由 `funcpatch.toml` 或环境变量选择（清单级：一个清单整体选中或跳过）：
-
-```bash
-export FUNC_PATCH_OWNER=client_a
-```
-
-```toml
-[funcpatch.default]
-owner = "client_a"
-```
-
-全局关闭：`export FUNC_PATCH_ENABLED=false`。
-
-## CLI
-
-```bash
-funcpatch manifest    # 从 commit 范围生成补丁清单
-funcpatch validate    # 校验清单（只读，两阶段提交的检查阶段）
-funcpatch apply       # 应用清单
-funcpatch claims      # 查看进程目标占用
-```
-
-## Python API
+写一个替代实现，用 `@patch` 声明它替换谁、归谁所有：
 
 ```python
-from pathlib import Path
-import funcpatch
+# patches_client_a.py
+from funcpatch import manifest_from_functions, patch
 
-manifest = funcpatch.generate_manifest(Path("repo"), "HEAD~200", "HEAD", owner="client_a")
-result = funcpatch.validate_manifest(manifest)
-registry = funcpatch.Registry(manifest)
-registry.apply()
-registry.revert_all()
+
+@patch("app.core:compute", owner="client_a")
+def compute(x):
+    return x * 2
+
+
+manifest = manifest_from_functions()
 ```
 
-核心类型：`PatchManifest`、`SymbolUnit`、`TargetLocator`、`ExternalRef`、`SymbolRename`、`Uncertainty`。
+部署时选中 owner，导入目标模块即生效：
+
+```python
+import funcpatch
+
+funcpatch.bootstrap([patches_client_a.manifest])  # 读 FUNC_PATCH_OWNER / funcpatch.toml
+import app.core  # compute 已是 client_a 的实现
+```
+
+也可以不写插件，直接从 git 的 commit 范围生成清单：
+
+```bash
+funcpatch manifest --repo /path/to/repo --base <基线commit> --head <定制HEAD> \
+  --owner client_a --out manifest.json
+funcpatch check --manifest manifest.json --owner client_a
+```
+
+## 清单
+
+清单是可序列化、可审计的交付物（JSON）：
+
+| 字段 | 含义 |
+|---|---|
+| `owner` | 清单归属；部署时整体选中或跳过 |
+| `units[]` | 替换单元：目标、种类、替代实现源码、基线指纹、引用 |
+| `units[].references[]` | 替代实现引用的符号：`replace` 指向本清单的另一个单元，`verify` 指向目标环境的符号并带基线指纹 |
+| `uncertainties[]` | 静态分析盲区（`getattr` / `eval` / `exec` / `import *` 等），记录而不丢弃 |
+
+## 保证
+
+- **基线校验**：目标实现与清单记录的基线指纹不一致时拒绝应用，走原实现。
+- **单一生效**：一个目标（含 property 的 get/set/delete）在进程内只归一份清单所有，冲突时拒绝。
+- **失败原子**：全部单元校验、合成通过后才写入目标；任一失败不留半成品。
+- **失败安全**：未配置 owner、清单无 owner、owner 未命中时不应用任何补丁。
+- **可回滚**：`Registry.revert_all()` / `shutdown()` 还原目标与被重绑定的导入别名。
+
+## 示例
+
+每个目录都能独立运行（`python -m examples.<name>.run`）：
+
+| 目录 | 内容 |
+|---|---|
+| [basic](examples/basic/) | 最小示例：应用 → 效果 → 回滚 |
+| [types](examples/types/) | async / classmethod / staticmethod / property |
+| [dependencies](examples/dependencies/) | 引用归属：助手随单元部署，目标模块符号按引用校验 |
+| [from_git](examples/from_git/) | 从 commit 范围生成清单并应用 |
+| [packages](examples/packages/) | 作为独立 pip 包分发，entry point 发现 |
 
 ## 文档
 
+- [docs/USAGE.md](docs/USAGE.md)：使用指南
 - [docs/API.md](docs/API.md)：API 参考
-- [ARCHITECTURE.md](ARCHITECTURE.md)：架构决策与研究依据
-- [docs/VERIFICATION.md](docs/VERIFICATION.md)：真实项目验证记录
+- [examples/README.md](examples/README.md)：可运行示例
+- [ARCHITECTURE.md](ARCHITECTURE.md)：架构决策与依据
 
 ## 许可证
 

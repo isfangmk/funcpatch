@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Tag to publish (e.g. v1.0.0)"
+        description: "Tag to publish (e.g. v0.1.0)"
         required: true
 
 permissions:
@@ -18,21 +18,19 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
-      - name: Install build dependencies
+      - name: Install
         run: |
           python -m pip install --upgrade pip build twine
-          pip install -e ".[dev,toml,web]"
+          pip install -e ".[dev]"
 
       - name: Verify version matches tag
         if: startsWith(github.ref, 'refs/tags/')
         run: |
           TAG="${GITHUB_REF#refs/tags/}"
-          # 直接读源码，不依赖安装方式（可编辑安装会让 import 指向源码树）
           VERSION="$(python -c "
           import re, pathlib
           text = pathlib.Path('src/funcpatch/__init__.py').read_text(encoding='utf-8')
@@ -50,10 +48,10 @@ jobs:
           basedpyright
           pytest -q --cov=funcpatch --cov-report=term-missing
 
-      - name: Build distribution
+      - name: Build
         run: python -m build
 
-      - name: Check distribution metadata
+      - name: Check metadata
         run: python -m twine check dist/*
 
       - name: Publish to PyPI
@@ -62,16 +60,20 @@ jobs:
           TWINE_PASSWORD: ${{ secrets.PYPI_API_TOKEN }}
         run: |
           VERSION="$(python -c "import funcpatch; print(funcpatch.__version__)")"
-          if python -c "
-          import json, urllib.request, sys
+          if python - "$VERSION" <<'PY'
+          import sys, urllib.request
+
           version = sys.argv[1]
           try:
-              with urllib.request.urlopen(f'https://pypi.org/pypi/funcpatch/{version}/json', timeout=15) as r:
-                  sys.exit(0 if r.status == 200 else 1)
+              with urllib.request.urlopen(
+                  f"https://pypi.org/pypi/funcpatch/{version}/json", timeout=15
+              ) as response:
+                  sys.exit(0 if response.status == 200 else 1)
           except Exception:
               sys.exit(1)
-          " "$VERSION"; then
-            echo "funcpatch==$VERSION 已在 PyPI，跳过上传（PyPI 版本不可变）"
+          PY
+          then
+            echo "funcpatch==$VERSION 已在 PyPI，跳过上传"
           else
             python -m twine upload dist/*
           fi
@@ -80,21 +82,18 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/')
         run: |
           TAG="${GITHUB_REF#refs/tags/}"
-          VERSION="${TAG#v}"
           {
-            echo "**在不修改任何源码的前提下，用插件完整替换函数实现。一份补丁清单一个 owner，同一目标一次只由一个 owner 生效。**"
-            echo
-            echo "Runtime function implementation override for Python — one manifest, one owner, zero source changes."
+            echo "**在不修改任何源码的前提下，用补丁清单完整替换函数实现。一份清单一个 owner，同一目标一次只由一个 owner 生效。**"
             echo
             echo "---"
             echo
-            python tools/changelog_section.py "$VERSION"
+            python tools/changelog_section.py "${TAG#v}"
             echo
             echo "---"
             echo
-            echo "完整变更记录：<https://github.com/${{ github.repository }}/blob/${{ github.ref_name }}/CHANGELOG.md>"
+            echo "完整变更记录：<https://github.com/${{ github.repository }}/blob/${TAG}/CHANGELOG.md>"
             echo
-            echo "文档：<https://github.com/${{ github.repository }}/blob/${{ github.ref_name }}/docs/USAGE.md>"
+            echo "文档：<https://github.com/${{ github.repository }}/blob/${TAG}/docs/USAGE.md>"
           } > release-notes.md
           cat release-notes.md
 

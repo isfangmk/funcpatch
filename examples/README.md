@@ -1,87 +1,30 @@
 # funcpatch 示例
 
-按"从简单到完整"排列，每个目录都能独立运行。
+每个目录都能独立运行。从仓库根目录执行：
 
 | 目录 | 内容 | 运行方式 |
 |---|---|---|
-| [basic/](basic/) | 最小示例：一条 replace 补丁，应用→效果→回滚 | `python -m examples.basic.run` |
-| [modes/](modes/) | 能力演示：replace / 复用原实现 / async / 事务回滚 / 部署前校验 | `python -m examples.modes.walkthrough` |
-| [packages/](packages/) | 作为独立 pip 包分发的补丁（entry point 发现） | 见下方说明 |
-| [fastapi/](fastapi/) | FastAPI 端到端集成：服务代码零改动 | `python -m examples.fastapi.run` |
+| [basic/](basic/) | 最小示例：一条补丁，应用 → 效果 → 回滚 | `python -m examples.basic.run` |
+| [types/](types/) | async / classmethod / staticmethod / property 的替换 | `python -m examples.types.run` |
+| [dependencies/](dependencies/) | 引用归属：助手随单元部署，目标模块符号按引用校验 | `python -m examples.dependencies.run` |
+| [from_git/](from_git/) | 从 commit 范围生成清单并应用 | `python -m examples.from_git.run` |
+| [packages/](packages/) | 作为独立 pip 包分发，entry point 发现 | 见 [packages/README.md](packages/README.md) |
 
 ## 命名约定
 
-同一目录下文件职责固定，便于对照阅读：
-
 | 文件名 | 职责 |
 |---|---|
-| `demo_module.py` | 主分支代码（被补丁的目标）。示例中不修改它 |
-| `patch.py` | 补丁定义：声明 owner、目标、替代实现 |
-| `run.py` | 运行入口：引导 → 观察效果 → 回滚 |
-| `walkthrough.py` | 多场景自检演示，逐个场景打印结果并断言 |
+| `demo_module.py` | 主分支代码（被补丁的目标），示例中不修改它 |
+| `patch.py` | 补丁定义：`@patch` 声明与替代实现 |
+| `run.py` | 运行入口：应用 → 观察 → 回滚，并断言结果 |
 
-## basic：最小示例
+## 示例之间没有依赖
 
-演示一条补丁的完整生命周期：
+每个示例的目标模块与补丁模块都定义在自己的包内；`from_git` 在临时目录里
+自建 git 仓库，`packages` 依赖 `examples.basic.demo_module` 作为被替换的主分支模块。
 
-```bash
-python -m examples.basic.run
-```
-
-输出：
-
-```
-补丁前: {'X-Source': 'core', 'X-User': 'alice'}
-补丁后: {'X-Source': 'client_a', 'X-Tenant': 'alpha', 'X-User': 'ALICE'}
-回滚后: {'X-Source': 'core', 'X-User': 'alice'}
-```
-
-对应代码：`basic/demo_module.py`（主分支）、`basic/patch.py`（补丁）、`basic/run.py`（入口）。
-
-## modes：能力演示
-
-一次跑完全部模式，逐个场景打印结果并自检：
+运行前先安装 funcpatch（仓库内开发安装）：
 
 ```bash
-python -m examples.modes.walkthrough
+pip install -e ".[dev]"
 ```
-
-覆盖场景：
-
-| 场景 | 说明 |
-|---|---|
-| replace | 完整替换函数实现 |
-| reuse original | 通过 `__funcpatch_original__` 复用原实现 |
-| async | 替换异步函数，保持协程身份 |
-| transaction | 基线 hash 不匹配时拒绝应用，不留半成品 |
-| validate | 部署前只读校验 |
-
-## packages：独立补丁包
-
-演示补丁包作为独立 pip 包分发、通过 entry point 被 funcpatch 发现：
-
-```bash
-cd examples/packages/client_a
-pip install .
-```
-
-`client_a` 与 `client_b` 改同一个目标函数，entry point 均指向返回补丁清单的 `manifest()` 函数。
-两个包同时安装时，用环境变量决定谁生效：
-
-```bash
-export FUNC_PATCH_OWNER=client_a   # 或 client_b
-```
-
-## fastapi：端到端集成
-
-演示"主分支零改动"：FastAPI 服务代码里没有一行提到 funcpatch，定制方只替换
-`build_headers` 的内部逻辑。
-
-```bash
-pip install "funcpatch[web] @ git+https://github.com/isfangmk/funcpatch.git"
-python -m examples.fastapi.run
-```
-
-启动后访问 <http://127.0.0.1:8000/headers?user=alice> 查看生效的请求头。
-
-端到端行为可在运行服务后访问 `/headers` 端点验证。

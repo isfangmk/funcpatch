@@ -12,33 +12,40 @@ concurrency:
 
 jobs:
   lint:
-    name: Lint & type check
+    name: Lint, types & examples
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
-      - name: Install dependencies
+      - name: Install
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[dev,toml,web]"
+          pip install -e ".[dev]"
 
-      - name: Lint (ruff)
-        run: |
-          ruff check .
-          ruff format --check .
+      - name: Ruff lint
+        run: ruff check .
 
-      - name: Type check (basedpyright)
+      - name: Ruff format
+        run: ruff format --check .
+
+      - name: Type check
         run: basedpyright
 
-      - name: Verify examples still run
+      - name: Run examples
         run: |
           python -m examples.basic.run
-          python -m examples.modes.walkthrough
+          python -m examples.types.run
+          python -m examples.dependencies.run
+          python -m examples.from_git.run
+
+      - name: Run package example
+        run: |
+          pip install --no-deps -e examples/packages/client_a -e examples/packages/client_b
+          FUNC_PATCH_OWNER=client_a python -m examples.packages.run
 
   test:
     name: Test (Python ${{ matrix.python-version }})
@@ -47,30 +54,27 @@ jobs:
       fail-fast: false
       matrix:
         python-version: ["3.10", "3.11", "3.12", "3.13"]
-
     steps:
       - uses: actions/checkout@v4
 
-      - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v5
+      - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
 
-      - name: Install dependencies
+      - name: Install
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[dev,toml,web]"
+          pip install -e ".[dev]"
 
-      - name: Test with coverage (pytest)
+      - name: Test
         run: pytest -q --cov=funcpatch --cov-report=term-missing --cov-report=xml
 
-      - name: Upload coverage to Codecov
+      - name: Upload coverage
         if: matrix.python-version == '3.12'
-        uses: codecov/codecov-action@v4
+        uses: actions/upload-artifact@v4
         with:
-          files: ./coverage.xml
-          fail_ci_if_error: false
-        continue-on-error: true
+          name: coverage
+          path: coverage.xml
 
   package:
     name: Build & verify distribution
@@ -78,12 +82,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
-      - name: Build distribution
+      - name: Build
         run: |
           python -m pip install --upgrade pip build twine
           python -m build
@@ -94,34 +97,36 @@ jobs:
           python -m pip install dist/*.whl
           python -c "import funcpatch; print(funcpatch.__version__)"
 
-      - name: Smoke test installed package
+      - name: Smoke test installed wheel
         run: |
-          cat > smoke_target.py <<'PY'
+          mkdir -p smoke && cd smoke
+          cat > core.py <<'PY'
           def compute(x: int) -> int:
               return x + 1
           PY
-          cat > smoke_patch.py <<'PY'
-          from funcpatch import patch, manifest_from_functions
+          cat > patches.py <<'PY'
+          from funcpatch import manifest_from_functions, patch
 
-          @patch("smoke_target:compute", owner="smoke")
-          def replacement(x: int) -> int:
+          @patch("core:compute", owner="smoke")
+          def compute(x: int) -> int:
               return x * 2
 
-          manifest = manifest_from_functions(owner="smoke")
+          manifest = manifest_from_functions()
           PY
-          python -c "
-          import smoke_target, smoke_patch
+          python - <<'PY'
+          import core
+          import patches
           from funcpatch import Registry
-          reg = Registry(smoke_patch.manifest)
-          assert reg.apply(), reg.validate()
-          assert smoke_target.compute(21) == 42
-          reg.revert_all()
-          assert smoke_target.compute(21) == 22
-          print('smoke test passed')
-          "
 
-      - name: Upload artifacts
-        uses: actions/upload-artifact@v4
+          registry = Registry(patches.manifest, selected_owner="smoke", strict=True)
+          assert registry.apply()
+          assert core.compute(21) == 42
+          assert registry.revert_all() == 1
+          assert core.compute(21) == 22
+          print("smoke test passed")
+          PY
+
+      - uses: actions/upload-artifact@v4
         with:
           name: dist
           path: dist/
