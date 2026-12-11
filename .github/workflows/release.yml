@@ -58,6 +58,8 @@ jobs:
         env:
           TWINE_USERNAME: __token__
           TWINE_PASSWORD: ${{ secrets.PYPI_API_TOKEN }}
+          # 探测与上传都走官方源，不受镜像配置影响
+          TWINE_REPOSITORY_URL: https://upload.pypi.org/legacy/
         run: |
           VERSION="$(python -c "import funcpatch; print(funcpatch.__version__)")"
           if python - "$VERSION" <<'PY'

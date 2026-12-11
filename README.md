@@ -1,5 +1,10 @@
 # funcpatch
 
+[![PyPI](https://img.shields.io/pypi/v/funcpatch.svg?maxAge=3600)](https://pypi.org/project/funcpatch/)
+[![Python](https://img.shields.io/pypi/pyversions/funcpatch.svg?maxAge=3600)](https://pypi.org/project/funcpatch/)
+[![CI](https://github.com/isfangmk/funcpatch/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/isfangmk/funcpatch/actions/workflows/ci.yml)
+[![License](https://img.shields.io/badge/license-BSD--3--Clause-blue.svg)](LICENSE)
+
 **在不修改任何源码的前提下，用补丁清单完整替换函数实现。一份清单一个 owner，同一目标一次只由一个 owner 生效。**
 
 funcpatch 面向这样的场景：同一套核心代码交付给多个客户，每个客户都要改某些函数的内部逻辑。你不想改主分支、不想为每个客户 fork，也不想让多个客户的补丁互相污染。每个客户作为独立补丁清单存在，部署时明确选中哪个 owner 的清单生效。
