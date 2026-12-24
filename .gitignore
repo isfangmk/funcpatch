@@ -1,0 +1,42 @@
+# Byte-compiled / cache
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Distribution / packaging
+build/
+dist/
+*.egg-info/
+.eggs/
+
+# Virtual environments
+.venv/
+.venv-uv/
+venv/
+env/
+
+# Test / tooling caches
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.uv-cache/
+.coverage
+htmlcov/
+.pytest_basetemp/
+.pytest-tmp/
+
+# 本地临时文件
+.tmp/
+
+# 本地工作区：迭代记录、评估笔记等，不随仓库发布
+plan/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+.openidea/
+
+# OS
+.DS_Store
+Thumbs.db

@@ -1,0 +1,133 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: Lint, types & examples
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Ruff lint
+        run: ruff check .
+
+      - name: Ruff format
+        run: ruff format --check .
+
+      - name: Type check
+        run: basedpyright
+
+      - name: Run examples
+        run: |
+          python -m examples.showroom.run
+          python -m examples.gitflow.run
+
+      - name: Run package example
+        run: |
+          pip install --no-deps -e examples/distributed/plugin
+          FUNC_PATCH_OWNER=acme python -m examples.distributed.run
+          FUNC_PATCH_OWNER=globex python -m examples.distributed.run
+          python -m examples.distributed.run
+
+  test:
+    name: Test (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Test
+        run: pytest -q --cov=funcpatch --cov-report=term-missing --cov-report=xml
+
+      - name: Upload coverage
+        if: matrix.python-version == '3.12'
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage
+          path: coverage.xml
+
+  package:
+    name: Build & verify distribution
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build
+        run: |
+          python -m pip install --upgrade pip build twine
+          python -m build
+
+      - name: Validate distribution
+        run: |
+          python -m twine check dist/*
+          python -m pip install dist/*.whl
+          python -c "import importlib.metadata, funcpatch; version = importlib.metadata.version('funcpatch'); assert version == funcpatch.__version__, (version, funcpatch.__version__); print(version)"
+
+      - name: Smoke test installed wheel
+        run: |
+          mkdir -p smoke && cd smoke
+          cat > core.py <<'PY'
+          def compute(x: int) -> int:
+              return x + 1
+          PY
+          cat > patches.py <<'PY'
+          from funcpatch import manifest_from_functions, patch
+
+          @patch("core:compute", owner="smoke")
+          def compute(x: int) -> int:
+              return x * 2
+
+          manifest = manifest_from_functions()
+          PY
+          python - <<'PY'
+          import core
+          import patches
+          from funcpatch import Registry
+
+          registry = Registry(patches.manifest, selected_owner="smoke", strict=True)
+          assert registry.apply()
+          assert core.compute(21) == 42
+          assert registry.revert_all() == 1
+          assert core.compute(21) == 22
+          print("smoke test passed")
+          PY
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error

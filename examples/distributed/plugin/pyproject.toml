@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bookshop-patches"
+version = "0.1.0"
+description = "示例：一个发行包通过 entry point 暴露两个 owner 的 funcpatch 清单"
+requires-python = ">=3.10"
+dependencies = ["funcpatch"]
+
+# 每个 owner 指向各自模块里的 PatchManifest 实例。
+[project.entry-points."funcpatch.manifests"]
+acme = "bookshop_patches.acme:manifest"
+globex = "bookshop_patches.globex:manifest"
+
+[tool.setuptools]
+packages = ["bookshop_patches"]

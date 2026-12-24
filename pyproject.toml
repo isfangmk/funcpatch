@@ -1,0 +1,79 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "funcpatch"
+dynamic = ["version"]
+description = "Runtime function implementation override for Python — one manifest, one owner, zero source changes."
+readme = "README.md"
+requires-python = ">=3.10"
+license = "BSD-3-Clause"
+license-files = ["LICENSE"]
+authors = [{ name = "funcpatch contributors" }]
+keywords = ["plugin", "monkey-patch", "override", "import-hook", "customization"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+]
+dependencies = [
+    # 仅用 wrapt.importer 的导入后钩子做延迟应用；属性替换由 funcpatch 自己完成。
+    "wrapt>=2.5",
+    # 清单生成与校验用 LibCST 无损提取定义，保留装饰器、注释与格式。
+    "libcst>=1.0",
+    # 3.10 没有 tomllib：不装它，funcpatch.toml 会被静默忽略。
+    "tomli>=2.0; python_version<'3.11'",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0", "pytest-cov>=5.0", "ruff>=0.6", "basedpyright>=1.20"]
+
+[project.scripts]
+funcpatch = "funcpatch.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/isfangmk/funcpatch"
+Repository = "https://github.com/isfangmk/funcpatch"
+Issues = "https://github.com/isfangmk/funcpatch/issues"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.dynamic]
+version = { attr = "funcpatch.__version__" }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src", "."]
+addopts = "--basetemp=.pytest-tmp -p no:cacheprovider"
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+ignore = ["E501"]
+
+[tool.basedpyright]
+include = ["src", "tests", "examples"]
+extraPaths = ["src"]
+typeCheckingMode = "standard"
+pythonVersion = "3.10"
+reportDeprecated = true
+reportUnusedImport = true
+reportMissingImports = "warning"
+
+[tool.coverage.run]
+source = ["funcpatch"]
+branch = true
+
+[tool.coverage.report]
+show_missing = true
+fail_under = 80
+exclude_lines = ["pragma: no cover", "if TYPE_CHECKING:"]
