@@ -64,6 +64,45 @@ jobs:
       - name: Check metadata
         run: python -m twine check dist/*
 
+      - name: Build release notes
+        run: |
+          TAG="${{ steps.release.outputs.tag }}"
+          export TAG
+          export GITHUB_REPOSITORY="${{ github.repository }}"
+          python - <<'PY' > release-notes.md
+          import os
+          import re
+          from pathlib import Path
+
+          version = os.environ["TAG"].lstrip("v")
+          changelog = Path("CHANGELOG.md").read_text(encoding="utf-8")
+          matches = list(
+              re.finditer(r"^## \[(?P<version>[^\]]+)\](?P<rest>.*)$", changelog, re.M)
+          )
+          for index, match in enumerate(matches):
+              if match.group("version") != version:
+                  continue
+              end = matches[index + 1].start() if index + 1 < len(matches) else len(changelog)
+              section = changelog[match.start() : end].strip()
+              section = re.sub(
+                  r"^\[[^\]]+\]:\s+\S+.*$\n?", "", section, flags=re.M
+              ).rstrip()
+              break
+          else:
+              raise SystemExit(f"CHANGELOG.md 中没有版本 {version} 的条目")
+          print("**在不修改任何源码的前提下，用补丁清单完整替换函数实现。一份清单一个 owner，同一目标一次只由一个 owner 生效。**")
+          print()
+          print("---")
+          print()
+          print(section)
+          print()
+          print("---")
+          print()
+          print(
+              f"文档：<https://github.com/{os.environ['GITHUB_REPOSITORY']}/blob/{os.environ['TAG']}/docs/USAGE.md>"
+          )
+          PY
+
       - name: Publish to PyPI
         env:
           TWINE_USERNAME: __token__
@@ -95,8 +134,5 @@ jobs:
         with:
           tag_name: ${{ steps.release.outputs.tag }}
           generate_release_notes: true
-          body: |
-            **在不修改任何源码的前提下，用补丁清单完整替换函数实现。一份清单一个 owner，同一目标一次只由一个 owner 生效。**
-
-            文档：<https://github.com/${{ github.repository }}/blob/${{ steps.release.outputs.tag }}/docs/USAGE.md>
+          body_path: release-notes.md
           files: dist/*
