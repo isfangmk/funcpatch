@@ -1,7 +1,7 @@
 # funcpatch
 
-[![PyPI](https://img.shields.io/pypi/v/funcpatch.svg?maxAge=3600)](https://pypi.org/project/funcpatch/)
-[![Python](https://img.shields.io/pypi/pyversions/funcpatch.svg?maxAge=3600)](https://pypi.org/project/funcpatch/)
+[![PyPI](https://img.shields.io/pypi/v/funcpatch.svg?style=flat&maxAge=3600)](https://pypi.org/project/funcpatch/)
+[![Python](https://img.shields.io/pypi/pyversions/funcpatch.svg?style=flat&maxAge=3600)](https://pypi.org/project/funcpatch/)
 [![CI](https://github.com/isfangmk/funcpatch/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/isfangmk/funcpatch/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-BSD--3--Clause-blue.svg)](LICENSE)
 
