@@ -2,6 +2,18 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## [Unreleased]
+
+### 修复
+
+- **git 生成盲区**：类基类、装饰器、元类等结构变化，以及新增或删除的定义会记录为
+  `class_changed` / `definition_added` / `definition_removed`，不再静默漏报。
+- **声明式插件**：支持发现类体内声明的 `@patch` 方法。
+- **运行期引用改绑**：顶层函数替换会同步改绑函数默认参数、闭包、类属性与描述符访问器
+  中捕获的旧函数引用，并在回滚时恢复。
+- **清单解析**：`schema_version` 拒绝布尔值和非正整数。
+- **发布流水线**：升级 GitHub Actions 版本，并先创建 GitHub Release 再上传 PyPI。
+
 ## [1.1.1] - 2026-12-24
 
 首个版本。

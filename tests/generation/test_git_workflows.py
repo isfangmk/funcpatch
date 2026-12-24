@@ -634,6 +634,79 @@ def test_changed_class_through_module_chain_skips_unit(lab):
     )
 
 
+def test_generator_reports_structural_definition_changes_as_uncertainties(lab):
+    repo = GitRepo(lab.root / "shape_repo")
+    base = """
+    class Base:
+        pass
+
+    class Old:
+        pass
+
+    class Box:
+        ATTR_OLD = 1
+
+        def keep(self):
+            return 1
+
+        def old(self):
+            return 2
+
+    def removed():
+        return 3
+
+    def changed():
+        return 1
+    """
+    head = """
+    class Base:
+        pass
+
+    class New:
+        pass
+
+    class Box(Base):
+        EXTRA = 1
+
+        def keep(self):
+            return 1
+
+        def added(self):
+            return 4
+
+        def old(self):
+            return 20
+
+    def added_helper():
+        return 5
+
+    def changed():
+        return 2
+    """
+    repo.write("shape/__init__.py", "")
+    repo.write("shape/mod.py", base)
+    repo.commit("base")
+    repo.write("shape/mod.py", head)
+    repo.commit("head")
+
+    manifest = generate_manifest(repo.path, "HEAD~1", "HEAD", owner="shape")
+    assert {unit.target for unit in manifest.units} == {
+        "shape.mod:Box.old",
+        "shape.mod:changed",
+    }
+    blind_spots = {(item.kind, item.site) for item in manifest.uncertainties}
+    assert {
+        ("class_changed", "shape.mod:Box"),
+        ("definition_added", "shape.mod:New"),
+        ("definition_added", "shape.mod:Box.EXTRA"),
+        ("definition_added", "shape.mod:Box.added"),
+        ("definition_added", "shape.mod:added_helper"),
+        ("definition_removed", "shape.mod:Old"),
+        ("definition_removed", "shape.mod:Box.ATTR_OLD"),
+        ("definition_removed", "shape.mod:removed"),
+    } <= blind_spots
+
+
 def test_units_depending_on_skipped_units_are_dropped(lab):
     repo = GitRepo(lab.root / "unsupported_repo")
     repo.write("lib/__init__.py", "")

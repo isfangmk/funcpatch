@@ -73,6 +73,8 @@ def test_manifest_json_round_trip_and_lookup():
         (lambda: PatchManifest.from_dict([]), "对象"),
         (lambda: PatchManifest.from_dict({"owner": 12}), "字符串"),
         (lambda: PatchManifest.from_dict({"schema_version": "1"}), "整数"),
+        (lambda: PatchManifest.from_dict({"schema_version": True}), "整数"),
+        (lambda: PatchManifest.from_dict({"schema_version": 0}), "整数"),
         (lambda: PatchManifest.from_dict({"units": {}}), "数组"),
         (lambda: PatchManifest.from_dict({"uncertainties": "bad"}), "数组"),
         (lambda: PatchUnit.from_dict([]), "对象"),

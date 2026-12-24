@@ -143,9 +143,12 @@ python scripts/verify_hivision.py .tmp/HivisionIDPhotos
 - `getattr` / `eval` / `exec` / `__import__` / `import *` 等动态引用无法静态判定，
   记入清单的 `uncertainties`，不静默丢弃。
 - 常量或赋值定义变化记为 `value_changed` 盲区，不会生成替换单元。
+- 类的基类、装饰器、元类等结构变化记为 `class_changed`；新增或删除的函数、方法、类及类属性记为 `definition_added` / `definition_removed`，不会生成替换单元。
 - 基线里不存在的名字（目标模块也没有）记为 `unresolved` 盲区，单元照常生成，
   运行时若真的引用到会抛 `NameError`。
 - 项目内引用无法解析时依赖它的单元记为 `unsupported` 并跳过，避免调用旧实现。
 - 标准库与第三方模块的符号只校验绑定存在，不校验源码，由目标环境提供；
   项目内符号带基线源码指纹校验。
+- 顶层函数替换会改绑已加载模块中的模块级别名、类属性、staticmethod/classmethod/property 访问器、函数默认参数与闭包中捕获的旧函数对象；存放在普通容器、对象实例属性或运行期动态拼接出来的函数引用不会被自动改写，需要调用方显式重新获取。
+- 多单元应用在全部校验合成后逐目标写入；写入期间其他线程可能短暂看到部分单元已生效、部分仍为基线实现，如需严格一致视图应在应用完成后再放行业务流量。
 - `importlib.reload` 不会重新触发导入后钩子；需要重新 `apply()`。

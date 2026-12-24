@@ -183,8 +183,8 @@ class PatchManifest:
             or not isinstance(head_commit, str)
         ):
             raise ValidationError("清单结构不合法：字符串字段类型错误")
-        if not isinstance(version, int):
-            raise ValidationError("清单结构不合法：schema_version 必须是整数")
+        if isinstance(version, bool) or not isinstance(version, int) or version < 1:
+            raise ValidationError("清单结构不合法：schema_version 必须是正整数")
         units = _require_list(raw.get("units", []), "units")
         uncertainties = _require_list(raw.get("uncertainties", []), "uncertainties")
         return cls(

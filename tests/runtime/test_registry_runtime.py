@@ -483,6 +483,64 @@ def test_method_can_call_same_named_replaced_module_function(lab):
     assert module.Service().load(2) == 4
 
 
+def test_top_level_replacement_rebinds_captured_references(lab):
+    source = """
+def compute(x):
+    return x + 1
+
+alias = compute
+
+
+def with_default(callback=compute):
+    return callback(10)
+
+
+def make_closure():
+    captured = compute
+
+    def call(x):
+        return captured(x)
+
+    return call
+
+
+closure = make_closure()
+
+
+class Holder:
+    direct = compute
+    static = staticmethod(compute)
+"""
+    lab.write("rt_capture", source)
+    module = lab.load("rt_capture")
+    manifest = PatchManifest(
+        owner="capture-owner",
+        units=(
+            _unit(
+                "rt_capture:compute",
+                "def compute(x):\n    return x * 2\n",
+                fingerprint("def compute(x):\n    return x + 1\n"),
+            ),
+        ),
+    )
+    registry = strict_registry(manifest)
+    assert registry.apply()
+    assert module.compute(3) == 6
+    assert module.alias(3) == 6
+    assert module.with_default() == 20
+    assert module.closure(3) == 6
+    assert module.Holder.direct(3) == 6
+    assert module.Holder.static(3) == 6
+
+    assert registry.revert_all() == 1
+    assert module.compute(3) == 4
+    assert module.alias(3) == 4
+    assert module.with_default() == 11
+    assert module.closure(3) == 4
+    assert module.Holder.direct(3) == 4
+    assert module.Holder.static(3) == 4
+
+
 def test_failed_incremental_apply_keeps_applied_replace_bindings(lab):
     lab.write(
         "rt_rebind_a",

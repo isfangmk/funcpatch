@@ -324,6 +324,33 @@ def test_declaration_records_dynamic_and_unresolved_uncertainties(lab):
     assert module_ref.name == "decl_unc_core"
 
 
+def test_declared_class_methods_are_discovered_and_applied(lab):
+    lab.write("class_scope_core", "def compute(x):\n    return x\n")
+    lab.write(
+        "class_scope_plugin",
+        """
+        from funcpatch import patch
+
+        class PatchSet:
+            @patch("class_scope_core:compute", owner="studio")
+            @staticmethod
+            def compute(x):
+                return x * 4
+        """,
+    )
+    core = lab.load("class_scope_core")
+    plugin = lab.load("class_scope_plugin")
+    manifest = declared_manifest(plugin, owner="studio")
+    assert [unit.target for unit in manifest.units] == ["class_scope_core:compute"]
+    assert manifest.units[0].kind == "function"
+
+    registry = strict_registry(manifest)
+    assert registry.apply()
+    assert core.compute(3) == 12
+    assert registry.revert_all() == 1
+    assert core.compute(3) == 3
+
+
 def test_declaration_helper_value_uncertainties_are_bundled(lab):
     lab.write("decl_value_core", "def compute(x):\n    return x\n")
     lab.write(

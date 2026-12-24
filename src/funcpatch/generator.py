@@ -418,26 +418,51 @@ class _Planner:
 
     def _diff_module(self, change: _ModuleChange) -> list[_Candidate]:
         found: list[_Candidate] = []
+        base_paths = set(change.base_by_path)
+        head_paths = set(change.head_by_path)
+        added_paths = head_paths - base_paths
+        removed_paths = base_paths - head_paths
+
+        def has_changed_ancestor(path: str, changed_paths: set[str]) -> bool:
+            parts = path.split(".")
+            return any(".".join(parts[:depth]) in changed_paths for depth in range(1, len(parts)))
+
+        # 新增或删除的定义无法由整函数替换表达，必须进入盲区而不是静默忽略。
+        for path in sorted(added_paths):
+            if not has_changed_ancestor(path, added_paths):
+                self.add_uncertainty("definition_added", f"{change.module}:{path}")
+        for path in sorted(removed_paths):
+            if not has_changed_ancestor(path, removed_paths):
+                self.add_uncertainty("definition_removed", f"{change.module}:{path}")
+
         for path, head_entries in change.head_by_path.items():
             base_entries = change.base_by_path.get(path, {})
+            if not base_entries:
+                continue
             for kind, head_def in head_entries.items():
-                if not base_entries:
-                    continue
-                if kind in base_entries:
-                    base_def = base_entries[kind]
-                    if self.fp(base_def.code) == self.fp(head_def.code):
+                base_same = base_entries.get(kind)
+                if base_same is not None:
+                    if self.fp(base_same.code) == self.fp(head_def.code):
                         continue
+                    base_def = base_same
+                elif kind == "class":
+                    self.add_uncertainty("class_changed", f"{change.module}:{path}")
+                    continue
                 elif len(base_entries) == 1 and len(head_entries) == 1:
                     base_def = next(iter(base_entries.values()))
                     # 只有普通方法类定义之间，或方法改为 property 时，基线实现才是可校验的函数源码。
                     if base_def.kind not in _METHOD_KINDS or kind not in _PATCHABLE:
+                        self.add_uncertainty("definition_added", f"{change.module}:{path}[{kind}]")
                         continue
                 else:
+                    self.add_uncertainty("definition_added", f"{change.module}:{path}[{kind}]")
                     continue
                 if kind == "value":
                     self.add_uncertainty("value_changed", f"{change.module}:{path}")
                     continue
                 if kind == "class":
+                    if _class_shell(base_def.code) != _class_shell(head_def.code):
+                        self.add_uncertainty("class_changed", f"{change.module}:{path}")
                     continue
                 if kind not in _PATCHABLE:
                     continue
@@ -450,7 +475,59 @@ class _Planner:
                         kind=kind,
                     )
                 )
+            for base_kind in base_entries:
+                if base_kind not in head_entries:
+                    self.add_uncertainty(
+                        "definition_removed", f"{change.module}:{path}[{base_kind}]"
+                    )
         return found
+
+
+def _class_shell(code: str) -> str | None:
+    """比较类结构签名，忽略方法、类属性赋值与文档字符串的细节变化。"""
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return None
+    node = next((stmt for stmt in tree.body if isinstance(stmt, ast.ClassDef)), None)
+    if node is None:
+        return None
+    body: list[str] = []
+    for stmt in node.body:
+        if isinstance(
+            stmt,
+            (
+                ast.FunctionDef,
+                ast.AsyncFunctionDef,
+                ast.ClassDef,
+                ast.Assign,
+                ast.AnnAssign,
+                ast.Pass,
+            ),
+        ):
+            continue
+        if (
+            isinstance(stmt, ast.Expr)
+            and isinstance(stmt.value, ast.Constant)
+            and isinstance(stmt.value.value, str)
+        ):
+            continue
+        body.append(ast.dump(stmt, include_attributes=False))
+    type_params = [
+        ast.dump(param, include_attributes=False) for param in getattr(node, "type_params", [])
+    ]
+    return repr(
+        (
+            [ast.dump(decorator, include_attributes=False) for decorator in node.decorator_list],
+            [ast.dump(base, include_attributes=False) for base in node.bases],
+            [
+                (keyword.arg, ast.dump(keyword.value, include_attributes=False))
+                for keyword in node.keywords
+            ],
+            type_params,
+            body,
+        )
+    )
 
 
 def _value_analysis(code: str, name: str) -> tuple[set[str], set[str], tuple[Uncertainty, ...]]:

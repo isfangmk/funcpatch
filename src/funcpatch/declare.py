@@ -104,21 +104,29 @@ def patch(target: str, *, owner: str, kind: str | None = None) -> Callable[[Any]
     return decorator
 
 
+def _callable_functions(value: Any, seen_classes: set[int]) -> list[Any]:
+    if inspect.isfunction(value):
+        return [value]
+    if isinstance(value, (classmethod, staticmethod)):
+        return [value.__func__]
+    if isinstance(value, property):
+        return [item for item in (value.fget, value.fset, value.fdel) if item is not None]
+    if inspect.isclass(value) and id(value) not in seen_classes:
+        seen_classes.add(id(value))
+        functions: list[Any] = []
+        for item in value.__dict__.values():
+            functions.extend(_callable_functions(item, seen_classes))
+        return functions
+    return []
+
+
 def _module_declarations(module: types.ModuleType) -> list[Declaration]:
-    """收集模块命名空间里所有可调用对象携带的声明。"""
+    """收集模块命名空间（含类体内）所有可调用对象携带的声明。"""
     found: list[Declaration] = []
     seen: set[int] = set()
+    seen_classes: set[int] = set()
     for value in module.__dict__.values():
-        functions: list[Any] = []
-        if inspect.isfunction(value):
-            functions.append(value)
-        elif isinstance(value, (classmethod, staticmethod)):
-            functions.append(value.__func__)
-        elif isinstance(value, property):
-            functions.extend(
-                item for item in (value.fget, value.fset, value.fdel) if item is not None
-            )
-        for function in functions:
+        for function in _callable_functions(value, seen_classes):
             for declaration in getattr(function, _DECL_ATTR, ()):
                 key = id(declaration)
                 if key not in seen:

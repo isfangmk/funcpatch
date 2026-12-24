@@ -29,11 +29,11 @@ jobs:
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ steps.release.outputs.tag }}
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
@@ -103,6 +103,14 @@ jobs:
           )
           PY
 
+      - name: Create GitHub release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ steps.release.outputs.tag }}
+          generate_release_notes: true
+          body_path: release-notes.md
+          files: dist/*
+
       - name: Publish to PyPI
         env:
           TWINE_USERNAME: __token__
@@ -128,11 +136,3 @@ jobs:
           else
             python -m twine upload dist/*
           fi
-
-      - name: Create GitHub release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ steps.release.outputs.tag }}
-          generate_release_notes: true
-          body_path: release-notes.md
-          files: dist/*

@@ -9,6 +9,7 @@ import sys
 import threading
 import types
 import weakref
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -66,7 +67,7 @@ class _Applied:
     replacement: Any
     binding_value: Any
     references: tuple[Reference, ...]
-    alias_records: list[tuple[dict[str, Any], str, Any]] = field(default_factory=list)
+    undo_actions: list[Callable[[], None]] = field(default_factory=list)
 
 
 @dataclass
@@ -114,6 +115,134 @@ def _payload_definition_name(payload: str, fallback: str) -> str:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
     ]
     return names[-1] if names else fallback
+
+
+def _rebind_function_references(
+    function: Any,
+    original: Any,
+    replacement: Any,
+    actions: list[Callable[[], None]],
+) -> None:
+    """改绑函数默认参数与闭包中捕获的旧实现，并记录可回滚动作。"""
+    defaults = getattr(function, "__defaults__", None)
+    if defaults and any(value is original for value in defaults):
+        old_defaults = defaults
+        function.__defaults__ = tuple(
+            replacement if value is original else value for value in old_defaults
+        )
+        actions.append(lambda func=function, old=old_defaults: setattr(func, "__defaults__", old))
+    kwdefaults = getattr(function, "__kwdefaults__", None)
+    if isinstance(kwdefaults, dict):
+        for key, value in list(kwdefaults.items()):
+            if value is original:
+                kwdefaults[key] = replacement
+                actions.append(
+                    lambda mapping=kwdefaults, name=key, old=value: mapping.__setitem__(name, old)
+                )
+    for cell in getattr(function, "__closure__", None) or ():
+        try:
+            value = cell.cell_contents
+        except ValueError:
+            continue
+        if value is original:
+            cell.cell_contents = replacement
+            actions.append(lambda target=cell, old=original: setattr(target, "cell_contents", old))
+
+
+def _rebind_class_references(
+    cls: type,
+    original: Any,
+    replacement: Any,
+    actions: list[Callable[[], None]],
+    seen_classes: set[int],
+    seen_functions: set[int],
+) -> None:
+    """改绑类属性、描述符访问器与类内方法中捕获的旧实现。"""
+    if id(cls) in seen_classes:
+        return
+    seen_classes.add(id(cls))
+    for name, raw in list(cls.__dict__.items()):
+        if raw is original:
+            setattr(cls, name, replacement)
+            actions.append(lambda owner=cls, attr=name, old=raw: setattr(owner, attr, old))
+            continue
+        if isinstance(raw, staticmethod) and raw.__func__ is original:
+            setattr(cls, name, staticmethod(replacement))
+            actions.append(lambda owner=cls, attr=name, old=raw: setattr(owner, attr, old))
+            continue
+        if isinstance(raw, classmethod) and raw.__func__ is original:
+            setattr(cls, name, classmethod(replacement))
+            actions.append(lambda owner=cls, attr=name, old=raw: setattr(owner, attr, old))
+            continue
+        if isinstance(raw, property):
+            fget = replacement if raw.fget is original else raw.fget
+            fset = replacement if raw.fset is original else raw.fset
+            fdel = replacement if raw.fdel is original else raw.fdel
+            if (fget, fset, fdel) != (raw.fget, raw.fset, raw.fdel):
+                updated = property(fget, fset, fdel, raw.__doc__)
+                setattr(cls, name, updated)
+                actions.append(lambda owner=cls, attr=name, old=raw: setattr(owner, attr, old))
+            for accessor in (raw.fget, raw.fset, raw.fdel):
+                if inspect.isfunction(accessor) and id(accessor) not in seen_functions:
+                    seen_functions.add(id(accessor))
+                    _rebind_function_references(accessor, original, replacement, actions)
+            continue
+        if inspect.isclass(raw):
+            _rebind_class_references(
+                raw, original, replacement, actions, seen_classes, seen_functions
+            )
+            continue
+        if inspect.isfunction(raw) or isinstance(raw, (staticmethod, classmethod)):
+            function = raw.__func__ if isinstance(raw, (staticmethod, classmethod)) else raw
+            if function is original or function is replacement:
+                continue
+            if id(function) not in seen_functions:
+                seen_functions.add(id(function))
+                _rebind_function_references(function, original, replacement, actions)
+
+
+def _rebind_loaded_references(
+    container: object,
+    attr: str,
+    original: Any,
+    replacement: Any,
+) -> list[Callable[[], None]]:
+    """扫描已加载模块，改绑旧实现的直接别名与已捕获引用并返回回滚动作。"""
+    actions: list[Callable[[], None]] = []
+    seen_classes: set[int] = set()
+    seen_functions: set[int] = set()
+
+    for module in list(sys.modules.values()):
+        if module is None:
+            continue
+        namespace = getattr(module, "__dict__", None)
+        if not isinstance(namespace, dict):
+            continue
+        module_name = getattr(module, "__name__", "")
+        for name, value in list(namespace.items()):
+            if namespace is container.__dict__ and name == attr:
+                continue
+            if value is original:
+                namespace[name] = replacement
+                actions.append(
+                    lambda target=namespace, key=name, old=value: target.__setitem__(key, old)
+                )
+        for value in list(namespace.values()):
+            if value is original or value is replacement:
+                continue
+            if inspect.isfunction(value):
+                if getattr(value, "__module__", None) != module_name:
+                    continue
+                if id(value) not in seen_functions:
+                    seen_functions.add(id(value))
+                    _rebind_function_references(value, original, replacement, actions)
+            elif inspect.isclass(value):
+                if getattr(value, "__module__", None) != module_name:
+                    continue
+                _rebind_class_references(
+                    value, original, replacement, actions, seen_classes, seen_functions
+                )
+    return actions
 
 
 class Registry:
@@ -391,20 +520,11 @@ class Registry:
                     and item.unit.top_level
                     and inspect.isfunction(item.original_impl)
                 ):
-                    original = item.original_impl
-                    replacement = item.binding_value
-                    for module in list(sys.modules.values()):
-                        if module is None:
-                            continue
-                        namespace = getattr(module, "__dict__", None)
-                        if not isinstance(namespace, dict):
-                            continue
-                        if namespace is container.__dict__:
-                            continue
-                        for name, value in list(namespace.items()):
-                            if value is original:
-                                entry.alias_records.append((namespace, name, value))
-                                namespace[name] = replacement
+                    entry.undo_actions.extend(
+                        _rebind_loaded_references(
+                            container, attr, item.original_impl, item.binding_value
+                        )
+                    )
         except Exception as exc:
             self._rollback_entries(written)
             self._release_claims(reserved)
@@ -423,8 +543,11 @@ class Registry:
 
     def _rollback_entries(self, entries: list[_Applied]) -> None:
         for entry in reversed(entries):
-            for namespace, name, old_value in reversed(entry.alias_records):
-                namespace[name] = old_value
+            for undo in reversed(entry.undo_actions):
+                try:
+                    undo()
+                except Exception:
+                    logger.exception("回滚引用改绑失败：%s", entry.unit.target)
             try:
                 setattr(entry.container, entry.attr, entry.original_raw)
             except Exception:

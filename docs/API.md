@@ -28,7 +28,8 @@
   （引用目标环境的符号；`base_fingerprint` 非空时校验源码指纹）。项目内符号记录基线
   指纹，标准库与第三方符号不记录源码指纹。`name` 是替代实现里绑定的名字，经属性访问时为空。
 - `Uncertainty`：`kind`（`getattr` / `eval` / `exec` / `dynamic_import` / `import_star` /
-  `unresolved` / `value_changed` / `unsupported`）/ `site` / `policy`
+  `unresolved` / `value_changed` / `unsupported` / `class_changed` /
+  `definition_added` / `definition_removed`）/ `site` / `policy`
   （`note` 记录；`reject` 时清单校验不通过）。
 
 ## 运行时
